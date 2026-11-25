@@ -370,7 +370,17 @@ this script the next time")
                             source = source.strip().split(" ")
 
                             if source[0] == "g" or source[0] == "git":
-                                source[1:] = source[2:]
+                                git_url, git_ref = source[1].rsplit("~", 1)
+                                if source[2] == "_":
+                                    # There is no upstream tarball for this
+                                    # git snapshot; expose the repository and
+                                    # reference so that external source
+                                    # generators can create the tarball.
+                                    source[1] = f"git+{git_url}~{git_ref}"
+                                else:
+                                    source[1] = source[2]
+                                source[2] = source[3]
+                                del source[3]
 
                             if len(source) > 3:
                                 file_name = source[3]
