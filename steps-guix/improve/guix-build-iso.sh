@@ -9,35 +9,49 @@ set -e
 
 guix_localstate_dir="/var/guix"
 daemon_socket="${guix_localstate_dir}/daemon-socket/socket"
+channel_repo="/var/lib/guix/local-channels/guix"
+guix_profile="${guix_localstate_dir}/profiles/per-user/root/current-guix"
+script_dir="$(dirname -- "$0")"
 out_dir="/external/guix-images"
 export GUIX_DAEMON_SOCKET="${daemon_socket}"
 
-trap stop_distfiles_http_server EXIT INT TERM HUP
-
-if [ ! -S "${daemon_socket}" ]; then
-    echo "guix-daemon socket is missing: ${daemon_socket}" >&2
-    echo "Run improve/guix-daemon-and-pull.sh first." >&2
-    exit 1
-fi
-
 mkdir -p "${out_dir}"
+work_dir="$(mktemp -d "${out_dir}/.build.XXXXXX")"
+cleanup() {
+    stop_distfiles_http_server
+    rm -r -- "${work_dir}"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
-cp /var/guix/profiles/per-user/root/current-guix/manifest /usr/manifest
-test -d /usr/share/guile/site/3.0/gnu/installer/aux-files || \
-    cp -r /var/lib/guix/local-channels/guix/gnu/installer/aux-files \
-        /usr/share/guile/site/3.0/gnu/installer/
+# Package the channel's branch and objects without copying its working tree,
+# Git configuration, or reflogs.
+channel_branch="$(git -C "${channel_repo}" symbolic-ref --short HEAD)"
+GUIX_INSTALL_CHANNEL_REPO="${work_dir}/guix"
+export GUIX_INSTALL_CHANNEL_REPO
+git init -q --bare --template= --initial-branch="${channel_branch}" "${GUIX_INSTALL_CHANNEL_REPO}"
+git -C "${channel_repo}" -c pack.threads=1 push -q --no-thin \
+    "${GUIX_INSTALL_CHANNEL_REPO}" "refs/heads/${channel_branch}:refs/heads/${channel_branch}"
+channel_commit="$(git -C "${channel_repo}" rev-parse "refs/heads/${channel_branch}")"
+embedded_commit="$(git --git-dir="${GUIX_INSTALL_CHANNEL_REPO}" rev-parse "refs/heads/${channel_branch}")"
+test "${embedded_commit}" = "${channel_commit}"
+printf 'Embedding Guix channel %s at %s\n' "${channel_branch}" "${embedded_commit}"
 
 start_distfiles_http_server
-guix system image \
-    --system=x86_64-linux \
-    -t iso9660 \
-    -c "${JOBS}" \
-    -e '(@@ (gnu system install) installation-os)' \
-    --no-substitutes
+iso_store_path="$(
+    # The pulled x86_64 Guix comes with its own Guile and compiled modules.
+    unset GUILE_LOAD_PATH GUILE_LOAD_COMPILED_PATH GUILE_SYSTEM_PATH \
+        GUILE_SYSTEM_COMPILED_PATH GUILE_EXTENSIONS_PATH \
+        GNUTLS_GUILE_EXTENSION_DIR LD_LIBRARY_PATH
+    "${guix_profile}/bin/guix" system image \
+        --system=x86_64-linux \
+        -t iso9660 \
+        -c "${JOBS}" \
+        --max-silent-time=36000 \
+        --no-substitutes "${script_dir}/guix-installation-os.scm"
+)"
 
-# if [ ! -e "${iso_store_path}" ]; then
-#     echo "guix system image did not return a valid path: ${iso_store_path}" >&2
-#     exit 1
-# fi
-
-# ln -sfn "${iso_store_path}" "${out_dir}/guix-system-install-x86_64.iso"
+iso_name="guix-system-install-x86_64.iso"
+cp "${iso_store_path}" "${work_dir}/${iso_name}"
+mv -f "${work_dir}/${iso_name}" "${out_dir}/${iso_name}"
+printf '%s\n' "${out_dir}/${iso_name}"

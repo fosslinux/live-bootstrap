@@ -26,6 +26,8 @@ src_configure() {
     libffi_libs="$(PKG_CONFIG_LIBDIR="${pkg_config_path}" PKG_CONFIG_PATH="${pkg_config_path}" \
         pkg-config --static --libs libffi)"
 
+    # The build runs i686 userspace on an x86_64 kernel; config.guess
+    # therefore cannot infer the target from uname or the compiler ABI.
     PKG_CONFIG_LIBDIR="${pkg_config_path}" \
     PKG_CONFIG_PATH="${pkg_config_path}" \
     CFLAGS="${CFLAGS:-} -std=gnu89" \
@@ -33,6 +35,8 @@ src_configure() {
     LIBFFI_LIBS="${libffi_libs}" \
     LDFLAGS="-ldl" \
     ./configure \
+        --build="${TARGET}" \
+        --host="${TARGET}" \
         --prefix="${SEED_PREFIX}" \
         --disable-shared \
         --enable-static
@@ -47,5 +51,7 @@ src_install() {
     stage="${DESTDIR}${SEED_PREFIX}"
 
     make DESTDIR="${DESTDIR}" install
+    "${DESTDIR}${SEED_PREFIX}/bin/guile" \
+        -c '(exit (string-prefix? "i686" %host-type))'
     seed_make_repro_tar_xz "${stage}" "${DISTFILES}/guile-static-stripped-2.0.9-i686-linux.tar.xz"
 }
