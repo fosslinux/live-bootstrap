@@ -9,10 +9,12 @@ src_unpack() {
 
 src_prepare() {
     default
-    rmdir cwm4
+    rm -rf cwm4
     ln -s ../cwm4 cwm4
-    touch ChangeLog which.1 which.info m4/submodules.m4 version.texi
-    ./autogen.sh
+    rm -f configure Makefile.in aclocal.m4 which.1 which.info
+    cp cwm4/templates/autogen_versions .
+    touch ChangeLog which.1 m4/submodules.m4 version.texi
+    cwm4/scripts/bootstrap.sh
     sed -i 's/@CW_SUBDIRS@//' Makefile.in
 }
 
@@ -20,8 +22,13 @@ src_configure() {
     ./configure --prefix="${PREFIX}"
 }
 
+src_compile() {
+    make "${MAKEJOBS}" MAKEINFO=true
+    touch which.info
+}
+
 src_install() {
-    default
+    make install MAKEINFO=true DESTDIR="${DESTDIR}"
 
     rm "${DESTDIR}/${PREFIX}/share/man/man1/which.1"
 }
