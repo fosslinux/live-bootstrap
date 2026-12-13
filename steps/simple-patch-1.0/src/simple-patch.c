@@ -1,148 +1,70 @@
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include "M2libc/bootstrappable.h"
-
 /*
 SPDX-FileCopyrightText: 2023 Richard Masters <grick23@gmail.com>
 SPDX-License-Identifier: MIT
 
-Simple Patch program.
-
-This program is written in a subset of C called M2, which is from the
-stage0-posix bootstrap project.
-
-Example usage:
-./simple-patch file_to_patch before_pattern_file after_pattern_file
-
+Replace the first occurrence of a byte sequence in a file.
 */
 
-// function prototypes
-void read_file_or_die(char *file_name, char **buffer, int *file_size);
-void patch_buffer_or_die(char *patch_file_before_buffer, int patch_file_before_size,
-                 char *before_pattern_buffer, int before_pattern_size,
-                 char *after_pattern_buffer, int after_pattern_size,
-                 char *patch_file_after_buffer);
-void writestr_fd(int fd, char *str);
-int memsame(char *search_buffer, int search_size,
-            char *pattern_buffer, int pattern_size);
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include "M2libc/bootstrappable.h"
 
+char *read_file(char *name, int *size) {
+    int fd = open(name, O_RDONLY, 0);
+    require(fd >= 0, "Cannot open input\n");
+    *size = lseek(fd, 0, SEEK_END);
+    require(*size >= 0, "Cannot determine input size\n");
+    require(lseek(fd, 0, SEEK_SET) == 0, "Cannot rewind input\n");
+    char *buf = malloc(*size + 1);
+    require(buf != NULL, "Cannot allocate input buffer\n");
+    int offset = 0;
+    while (offset < *size) {
+        int n = read(fd, buf + offset, *size - offset);
+        require(n > 0, "Cannot read input\n");
+        offset += n;
+    }
+    close(fd);
+    return buf;
+}
+
+void write_all(int fd, char *buf, int size) {
+    while (size > 0) {
+        int n = write(fd, buf, size);
+        require(n > 0, "Cannot write patched file\n");
+        buf += n;
+        size -= n;
+    }
+}
 
 int main(int argc, char **argv) {
-    char *patch_file_before_buffer;
-    int patch_file_before_size;
+    require(argc == 4, "Usage: simple-patch FILE BEFORE AFTER\n");
+    int size;
+    int old_size;
+    int new_size;
+    char *data = read_file(argv[1], &size);
+    char *before = read_file(argv[2], &old_size);
+    char *after = read_file(argv[3], &new_size);
+    require(old_size > 0, "Empty search pattern\n");
 
-    char *before_pattern_buffer;
-    int before_pattern_size;
+    int pos = 0;
+    while (pos <= size - old_size) {
+        if (data[pos] == before[0]) {
+            if (memcmp(data + pos, before, old_size) == 0) break;
+        }
+        pos += 1;
+    }
+    require(pos <= size - old_size, "Pattern not found\n");
 
-    char *after_pattern_buffer;
-    int after_pattern_size;
-
-    int patch_file_after_size;
-    char *patch_file_after_buffer;
-
-    int patch_file_fd;
-
-    read_file_or_die(argv[1], &patch_file_before_buffer, &patch_file_before_size);
-    read_file_or_die(argv[2], &before_pattern_buffer, &before_pattern_size);
-    read_file_or_die(argv[3], &after_pattern_buffer, &after_pattern_size);
-
-    patch_file_after_size = patch_file_before_size - before_pattern_size + after_pattern_size;
-    patch_file_after_buffer = calloc(patch_file_after_size, sizeof(char));
-
-    patch_buffer_or_die(patch_file_before_buffer, patch_file_before_size,
-                 before_pattern_buffer, before_pattern_size,
-                 after_pattern_buffer, after_pattern_size,
-                 patch_file_after_buffer);
-    
-    patch_file_fd = open(argv[1], O_WRONLY | O_CREAT | O_TRUNC, 0);
-    write(patch_file_fd, patch_file_after_buffer, patch_file_after_size);
-    close(patch_file_fd);
-
+    /* Only truncate after matching. Write the three spans without a second copy. */
+    int fd = open(argv[1], O_WRONLY | O_TRUNC, 0);
+    require(fd >= 0, "Cannot open file for patching\n");
+    write_all(fd, data, pos);
+    write_all(fd, after, new_size);
+    pos += old_size;
+    write_all(fd, data + pos, size - pos);
+    require(close(fd) == 0, "Cannot close patched file\n");
     return EXIT_SUCCESS;
-}
-
-
-void read_file_or_die(char *file_name, char **buffer, int *file_size) {
-    int file_fd;
-    int num_bytes_read;
-
-    file_fd = open(file_name, O_RDONLY, 0);
-    if (file_fd == -1) {
-        writestr_fd(2, "Could not open file: ");
-        writestr_fd(2, file_name);
-        writestr_fd(2, "\n");
-        exit(1);
-    }
-    // determine file size
-    *file_size = lseek(file_fd, 0, SEEK_END);
-    // go back to beginning of file
-    lseek(file_fd, 0, SEEK_SET);
-    // alloc a buffer to read the entire file
-    *buffer = calloc(*file_size, sizeof(char));
-
-    // read the entire patch file
-    num_bytes_read = read(file_fd, *buffer, *file_size);
-    if (num_bytes_read != *file_size) {
-        writestr_fd(2, "Could not read file: ");
-        writestr_fd(2, file_name);
-        writestr_fd(2, "\n");
-        exit(1);
-    }
-    close(file_fd);
-}
-
-void patch_buffer_or_die(char *patch_file_before_buffer, int patch_file_before_size,
-                 char *before_pattern_buffer, int before_pattern_size,
-                 char *after_pattern_buffer, int after_pattern_size,
-                 char *patch_file_after_buffer) {
-
-    char *pos = patch_file_before_buffer;
-    int prefix_len = 0;
-
-    // look for the pattern at every offset
-    while (prefix_len < patch_file_before_size) {
-        // if we find the pattern, replace it and return
-        if (memsame(pos, patch_file_before_size - prefix_len, before_pattern_buffer, before_pattern_size)) {
-           memcpy(patch_file_after_buffer, patch_file_before_buffer, prefix_len);
-           memcpy(patch_file_after_buffer + prefix_len, after_pattern_buffer, after_pattern_size);
-           memcpy(patch_file_after_buffer + prefix_len + after_pattern_size, 
-                  patch_file_before_buffer + prefix_len + before_pattern_size, 
-                  patch_file_before_size - (prefix_len + before_pattern_size));
-           return;
-        }
-        pos = pos + 1;
-        prefix_len = prefix_len + 1;
-    }
-
-    /* if we don't find the pattern, something is wrong, so exit with error */
-    exit(1);
-}
-
-/*
-    Write the string to the given file descriptor.
-*/
-void writestr_fd(int fd, char *str) {
-    write(fd, str, strlen(str));
-}
-
-/*
-    Is the pattern located at the start of the search buffer
-    (and not exceeding the length of the search buffer)?
-*/
-
-int memsame(char *search_buffer, int search_size,
-            char *pattern_buffer, int pattern_size) {
-    int check_offset = 0;
-
-    if (pattern_size > search_size) {
-        return FALSE;
-    }
-    while (check_offset < pattern_size) {
-        if (search_buffer[check_offset] != pattern_buffer[check_offset]) {
-             return FALSE;
-        }
-        check_offset = check_offset + 1;
-    }
-    return TRUE;
 }
